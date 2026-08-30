@@ -1,0 +1,6 @@
+# TI-Nspire
+*.tns
+*.tnsp
+
+# macOS
+.DS_Store

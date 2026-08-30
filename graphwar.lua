@@ -83,12 +83,10 @@ local C = {
 }
 
 -- ============================================================
---  3.  UTILITY  FUNCTIONS
+--  3.  UI  TOOLKIT  MODULE
+--      Reusable drawing helpers for menus, buttons, text, etc.
+--      All manual UI can be built with these primitives.
 -- ============================================================
-
--- Module-level state (declared early so all handlers can access them)
-local menu = nil
-local game = nil
 
 local function setColor(gc, hex)
     gc:setColorRGB(
@@ -97,6 +95,291 @@ local function setColor(gc, hex)
         hex % 256
     )
 end
+
+local UI = {}
+
+-- Font presets (consistent across all UI)
+UI.F = {
+    TITLE    = {"sansserif", "b", 20},
+    SUBTITLE = {"sansserif", "b", 12},
+    BODY     = {"sansserif", "r", 11},
+    BODY_B   = {"sansserif", "b", 11},
+    SMALL    = {"sansserif", "r", 8},
+    SMALL_B  = {"sansserif", "b", 8},
+    TINY     = {"sansserif", "r", 7},
+    TINY_B   = {"sansserif", "b", 7},
+}
+
+-- Apply a font preset
+function UI.setFont(gc, preset)
+    gc:setFont(preset[1], preset[2], preset[3])
+end
+
+-- Draw text centered horizontally within a region
+-- x, w define the region; y is the top of the text
+function UI.drawCentered(gc, text, x, y, w, position)
+    position = position or "top"
+    local tw = gc:getStringWidth(text)
+    gc:drawString(text, x + (w - tw) / 2, y, position)
+end
+
+-- Draw a screen title (centered, bold, at top of screen)
+function UI.drawTitle(gc, text, y, preset)
+    local f = preset or UI.F.TITLE
+    setColor(gc, C.BLACK)
+    UI.setFont(gc, f)
+    UI.drawCentered(gc, text, 0, y, SW, "top")
+end
+
+-- Draw a bottom hint bar (small, gray, centered)
+function UI.drawHint(gc, text)
+    setColor(gc, C.LABEL)
+    UI.setFont(gc, UI.F.SMALL)
+    UI.drawCentered(gc, text, 0, SH - 16, SW, "top")
+end
+
+-- Draw a background panel (filled rect + border)
+function UI.drawPanel(gc, x, y, w, h, fillColor, borderColor)
+    setColor(gc, fillColor or C.BG)
+    gc:fillRect(x, y, w, h)
+    if borderColor then
+        setColor(gc, borderColor)
+        gc:drawRect(x, y, w, h)
+    end
+end
+
+-- Draw a button: label, optional selection highlight, optional description
+-- opts: { selColor, borderColor, textColor, descColor, font, descFont }
+function UI.drawButton(gc, x, y, w, h, label, selected, opts)
+    opts = opts or {}
+    local font = opts.font or UI.F.BODY
+    local borderColor = opts.borderColor or C.MENU_BORDER
+    local textColor = opts.textColor or C.MENU_TEXT
+
+    if selected then
+        setColor(gc, opts.selColor or C.MENU_SEL)
+        gc:fillRect(x, y, w, h)
+        font = opts.selFont or UI.F.BODY_B
+    end
+
+    setColor(gc, borderColor)
+    gc:drawRect(x, y, w, h)
+
+    setColor(gc, textColor)
+    UI.setFont(gc, font)
+    UI.drawCentered(gc, label, x, y + (h - font[3]) / 2 - 1, w, "top")
+
+    if opts.desc then
+        setColor(gc, opts.descColor or C.LABEL)
+        UI.setFont(gc, opts.descFont or UI.F.SMALL)
+        gc:drawString(opts.desc, x + 10, y + h - 4, "top")
+    end
+end
+
+-- Draw a menu item list (vertical stack of buttons)
+-- items: array of {label, desc?}
+-- returns the y position after the last item
+function UI.drawMenuList(gc, items, startX, startY, itemW, itemH, gap, selectedIdx, opts)
+    opts = opts or {}
+    gap = gap or 4
+    local cy = startY
+    for i, item in ipairs(items) do
+        local isSel = (i == selectedIdx)
+        UI.drawButton(gc, startX, cy, itemW, itemH, item.label, isSel, {
+            desc = item.desc,
+            selColor = opts.selColor,
+            borderColor = opts.borderColor,
+            textColor = opts.textColor,
+            descColor = opts.descColor,
+            font = opts.font,
+            descFont = opts.descFont,
+            selFont = opts.selFont,
+        })
+        cy = cy + itemH + gap
+    end
+    return cy
+end
+
+-- Draw a value selector row: label on left, value with arrows on right
+-- Returns the value (unchanged — caller handles logic)
+function UI.drawValueSelector(gc, x, y, w, h, label, valueStr, selected)
+    if selected then
+        setColor(gc, C.MENU_SEL)
+        gc:fillRect(x, y, w, h)
+    end
+
+    setColor(gc, C.BLACK)
+    UI.setFont(gc, UI.F.BODY)
+    gc:drawString(label, x + 10, y + 3, "top")
+
+    setColor(gc, C.MENU_TEXT)
+    UI.setFont(gc, UI.F.BODY_B)
+    local vw = gc:getStringWidth(valueStr)
+    gc:drawString(valueStr, x + w - 55 - vw, y + 3, "top")
+
+    setColor(gc, C.LABEL)
+    UI.setFont(gc, {"sansserif", "r", 14})
+    gc:drawString("◀", x + w - 50, y + 1, "top")
+    gc:drawString("▶", x + w - 33, y + 1, "top")
+end
+
+-- Draw a simple popup menu (background panel + title + items)
+-- items: array of {label}
+function UI.drawPopupMenu(gc, items, selectedIdx, title, x, y, w, itemH, maxVisible, opts)
+    opts = opts or {}
+    local pad = opts.pad or 4
+    local visible = math.min(#items, maxVisible or #items)
+    local h = visible * (itemH + pad) + pad + 16  -- 16 for title
+    x = x or (SW - w) / 2
+    y = y or (GRAPH_BOT - h) / 2
+
+    UI.drawPanel(gc, x, y, w, h, C.MENU_BG, C.MENU_BORDER)
+
+    setColor(gc, C.MENU_TEXT)
+    UI.setFont(gc, UI.F.TINY_B)
+    local tw = gc:getStringWidth(title)
+    gc:drawString(title, x + w/2 - tw/2, y + 4)
+
+    UI.setFont(gc, UI.F.TINY)
+    for i = 1, visible do
+        local iy = y + pad + 16 + (i-1) * (itemH + pad)
+        if i == selectedIdx then
+            setColor(gc, C.MENU_SEL)
+            gc:fillRect(x + pad, iy, w - pad*2, itemH)
+        end
+        setColor(gc, i == selectedIdx and C.BLACK or C.MENU_TEXT)
+        gc:drawString(items[i], x + pad + 4, iy + 3)
+    end
+end
+
+-- ============================================================
+--  4.  INPUT  BUFFER  OBJECT
+--      Encapsulates text input state: text, cursor, error, dirty flag
+-- ============================================================
+
+local InputBuffer = {}
+InputBuffer.__index = InputBuffer
+
+function InputBuffer.create()
+    return setmetatable({
+        text = "",
+        cursor = 0,
+        error = nil,
+        dirty = false,
+    }, InputBuffer)
+end
+
+function InputBuffer:insert(str)
+    self.text = self.text:sub(1, self.cursor) .. str .. self.text:sub(self.cursor + 1)
+    self.cursor = self.cursor + #str
+    self.error = nil
+    self.dirty = true
+end
+
+function InputBuffer:backspace()
+    if self.cursor == 0 or self.text == "" then return end
+    self.text = self.text:sub(1, self.cursor - 1) .. self.text:sub(self.cursor + 1)
+    self.cursor = self.cursor - 1
+    self.error = nil
+    self.dirty = true
+end
+
+function InputBuffer:deleteForward()
+    if self.cursor >= #self.text then return end
+    self.text = self.text:sub(1, self.cursor) .. self.text:sub(self.cursor + 2)
+    self.error = nil
+    self.dirty = true
+end
+
+function InputBuffer:set(text)
+    self.text = text
+    self.cursor = #text
+    self.error = nil
+    self.dirty = true
+end
+
+function InputBuffer:moveLeft()
+    self.cursor = math.max(0, self.cursor - 1)
+end
+
+function InputBuffer:moveRight()
+    self.cursor = math.min(#self.text, self.cursor + 1)
+end
+
+function InputBuffer:clear()
+    self.text = ""
+    self.cursor = 0
+    self.error = nil
+    self.dirty = true
+end
+
+-- ============================================================
+--  5.  UTILITY  FUNCTIONS
+-- ============================================================
+
+-- Generic value cycler for settings menus
+local function cycleValue(current, values, direction)
+    local idx = 1
+    for i, v in ipairs(values) do
+        if v == current then idx = i; break end
+    end
+    idx = idx + direction  -- direction: -1 (left) or +1 (right)
+    if idx < 1 then idx = #values
+    elseif idx > #values then idx = 1 end
+    return values[idx]
+end
+
+-- Build settings table from menu state
+local function buildSettingsFromMenu(menu)
+    return {
+        mode = menu.gameMode or "pvp",
+        soldiersPerPlayer = menu.soldiersPerPlayer,
+        obstacleDifficulty = menu.obstacleDifficulty,
+        turnTimeSetting = menu.turnTimeSetting,
+    }
+end
+
+-- Build settings table from a game object (for "Play Again")
+local function buildSettingsFromGame(g)
+    return {
+        mode = g.mode,
+        soldiersPerPlayer = g.soldiersPerPlayer,
+        obstacleDifficulty = g.obstacleDifficulty,
+        turnTimeSetting = g.turnTimeSetting,
+    }
+end
+
+-- ============================================================
+--  6.  MENU  DATA  CONFIG  (data-driven)
+-- ============================================================
+
+local MENU_MAIN_ITEMS = {
+    {label = "New Game", action = "modeMenu"},
+    {label = "Help",     action = "help"},
+    {label = "Quit",     action = "quit"},
+}
+
+local MENU_MODE_ITEMS = {
+    {label = "Pass & Play",    desc = "2 players, hot-seat", mode = "pvp"},
+    {label = "vs AI (Easy)",   desc = "beginner opponent",   mode = "ai_easy"},
+    {label = "vs AI (Medium)", desc = "smarter opponent",    mode = "ai_medium"},
+    {label = "vs AI (Hard)",   desc = "expert challenge",    mode = "ai_hard"},
+}
+
+local MENU_SETTINGS_ITEMS = {
+    {label = "Soldiers",    key = "soldiersPerPlayer", values = {1, 2, 3}},
+    {label = "Obstacles",   key = "obstacleDifficulty", values = {"none", "easy", "medium", "hard"}},
+    {label = "Time Limit",  key = "turnTimeSetting", values = {30, 60, 0}},
+}
+
+local MENU_SETTINGS_BUTTONS = {
+    {label = "Start Game"},
+    {label = "Back"},
+}
+
+-- Module-level state (declared early so all handlers can access them)
+local menu = nil
+local game = nil
 
 local function gameToScreen(gx, gy)
     return ORIGIN_X + gx * SCALE, ORIGIN_Y - gy * SCALE
@@ -639,36 +922,49 @@ local function getPlayerRingColor(playerIdx)
     return playerIdx == 1 and C.P1_RING or C.P2_RING
 end
 
-local function aiScoreTrajectory(traj, players, obstacles, aiPlayerIdx)
+local function aiScoreTrajectory(traj, players, obstacles, aiPlayerIdx, difficulty)
     if not traj or #traj < 2 then return -1000 end
 
     local score = 0
 
-    -- check hits on enemy soldiers (highest priority)
+    -- Truncate trajectory at first obstacle (same as actual gameplay;
+    -- Hard AI already benefits from hole-aware checkObstacleCollisions)
+    local effTraj, hitObs = truncateTrajectory(traj, obstacles)
+    if hitObs then
+        local obsPenalty = {easy=100, medium=300, hard=500}
+        score = score - (obsPenalty[difficulty] or 200)
+    end
+
+    -- Find the earliest enemy hit on the effective trajectory
+    local bestHitIdx, bestHitPi = nil, nil
     for pi, player in ipairs(players) do
         if pi ~= aiPlayerIdx then
             for _, sol in ipairs(player.soldiers) do
                 if sol.alive then
                     local target = {sol.x, sol.y, HIT_RADIUS}
-                    local hitIdx, _ = checkCollision(traj, target)
-                    if hitIdx then
-                        score = score + 1000 - hitIdx  -- earlier hit = better
-                        return score  -- hit! this is great
+                    local hitIdx, _ = checkCollision(effTraj, target)
+                    if hitIdx and (not bestHitIdx or hitIdx < bestHitIdx) then
+                        bestHitIdx = hitIdx
+                        bestHitPi = pi
                     end
                 end
             end
         end
     end
 
+    if bestHitIdx then
+        score = score + 1000 - bestHitIdx  -- earlier hit = better
+        return score
+    end
+
     -- check proximity to enemy soldiers (closer = better)
-    local lastPt = traj[#traj]
+    local lastPt = effTraj[#effTraj]
     local bestProximity = math.huge
     for pi, player in ipairs(players) do
         if pi ~= aiPlayerIdx then
             for _, sol in ipairs(player.soldiers) do
                 if sol.alive then
-                    -- check all trajectory points for proximity
-                    for _, pt in ipairs(traj) do
+                    for _, pt in ipairs(effTraj) do
                         local d = dist(pt[1], pt[2], sol.x, sol.y)
                         if d < bestProximity then
                             bestProximity = d
@@ -686,20 +982,9 @@ local function aiScoreTrajectory(traj, players, obstacles, aiPlayerIdx)
     for _, sol in ipairs(players[aiPlayerIdx].soldiers) do
         if sol.alive then
             local target = {sol.x, sol.y, HIT_RADIUS}
-            local hitIdx, _ = checkCollision(traj, target)
+            local hitIdx, _ = checkCollision(effTraj, target)
             if hitIdx then
                 score = score - 500
-            end
-        end
-    end
-
-    -- penalty for hitting obstacles
-    if obstacles and #obstacles > 0 then
-        for _, obs in ipairs(obstacles) do
-            local target = {obs.x, obs.y, obs.r}
-            local hitIdx, _ = checkCollision(traj, target)
-            if hitIdx then
-                score = score - 200
             end
         end
     end
@@ -755,7 +1040,8 @@ local function aiChooseFunction(g)
         if rpn then
             local traj = computeTrajectory(rpn, sol.x, sol.y)
             if traj then
-                local s = aiScoreTrajectory(traj, g.players, g.obstacles, g.turn)
+                local diff = g.mode:match("ai_(%w+)") or "easy"
+                local s = aiScoreTrajectory(traj, g.players, g.obstacles, g.turn, diff)
                 if s > bestScore then
                     bestScore = s
                     bestFunc = candidate.func
@@ -841,12 +1127,9 @@ function Game.create(settings)
         activeSoldier = {1, 1},
 
         -- Input
-        inputBuffer = "",
-        cursorPos = 0,
-        fnError = nil,
+        inputBuf = InputBuffer.create(),
         previewRPN = nil,
         previewTraj = nil,
-        previewDirty = false,
         previewTimer = 0,
 
         -- Timer
@@ -858,7 +1141,8 @@ function Game.create(settings)
         trajectory = nil,
         trajectoryLen = 0,
         animIdx = 0,
-        trajectoryHit = nil,
+        obstacleHit = nil,
+        anySoldierHit = false,
         firingPlayerIdx = nil,
         firingSoldier = nil,
 
@@ -896,6 +1180,12 @@ function Game.create(settings)
         aiThinkTimer = 0,
         aiChosenFunc = nil,
         aiChosenSoldier = nil,
+
+        -- Shot details
+        shotHistory = {},
+        showDetails = false,
+        firingEquation = nil,
+        detailsScroll = 0,
     }
 
     g.turnStartMs = timer.getMilliSecCounter()
@@ -940,12 +1230,9 @@ function Game.nextTurn(g)
     until countAlive(g.players[g.turn]) > 0 or g.turn == startTurn
 
     g.gamePhase = "input"
-    g.inputBuffer = ""
-    g.cursorPos = 0
-    g.fnError = nil
+    g.inputBuf:clear()
     g.previewRPN = nil
     g.previewTraj = nil
-    g.previewDirty = false
     g.trajectory = nil
     g.trajectoryLen = 0
     g.animIdx = 0
@@ -992,136 +1279,52 @@ local TEMPLATES = {
 --  11.  RENDERING  —  MENUS
 -- ============================================================
 
--- Title screen: "GRAPHWAR" + "New Game" + "Quit"
 local function drawMainMenu(gc, menu)
-    setColor(gc, C.BG)
-    gc:fillRect(0, 0, SW, SH)
+    UI.drawPanel(gc, 0, 0, SW, SH, C.BG)
 
-    gc:setFont("sansserif", "b", 24)
-    setColor(gc, C.BLACK)
-    local title = "GRAPHWAR"
-    local tw = gc:getStringWidth(title)
-    gc:drawString(title, SW/2 - tw/2, 4, "top")
+    UI.drawTitle(gc, "GRAPHWAR", 4, {"sansserif", "b", 24})
 
-    -- subtitle
-    gc:setFont("sansserif", "r", 11)
     setColor(gc, C.LABEL)
-    local sub = "Artillery Function Duel"
-    local sw = gc:getStringWidth(sub)
-    gc:drawString(sub, SW/2 - sw/2, 36, "top")
+    UI.setFont(gc, UI.F.BODY)
+    UI.drawCentered(gc, "Artillery Function Duel", 0, 36, SW, "top")
 
-    local items = {
-        {label="New Game"},
-        {label="Quit"},
-    }
+    UI.drawMenuList(gc, MENU_MAIN_ITEMS, SW/2 - 80, 98, 160, 30, 6, menu.menuIdx, {
+        font = {"sansserif", "r", 12},
+        selFont = {"sansserif", "b", 12},
+    })
 
-    local startY = 108
-    local itemH = 36
-
-    for i, item in ipairs(items) do
-        local iy = startY + (i-1) * itemH
-
-        if i == menu.menuIdx then
-            setColor(gc, C.MENU_SEL)
-            gc:fillRect(SW/2 - 80, iy, 160, 30)
-        end
-        setColor(gc, C.MENU_BORDER)
-        gc:drawRect(SW/2 - 80, iy, 160, 30)
-
-        setColor(gc, C.BLACK)
-        gc:setFont("sansserif", i == menu.menuIdx and "b" or "r", 12)
-        local lw = gc:getStringWidth(item.label)
-        gc:drawString(item.label, SW/2 - lw/2, iy + 7, "top")
-    end
-
-    gc:setFont("sansserif", "r", 8)
-    setColor(gc, C.LABEL)
-    local hint = "[▲▼] navigate   [enter] select"
-    local hw = gc:getStringWidth(hint)
-    gc:drawString(hint, SW/2 - hw/2, SH - 16, "top")
-    gc:setFont("sansserif", "r", 10)
+    UI.drawHint(gc, "[▲▼] navigate   [enter] select")
 end
 
--- Mode selection: Pass & Play / vs AI (Easy/Medium/Hard)
 local function drawModeMenu(gc, menu)
-    setColor(gc, C.BG)
-    gc:fillRect(0, 0, SW, SH)
+    UI.drawPanel(gc, 0, 0, SW, SH, C.BG)
 
-    gc:setFont("sansserif", "b", 20)
-    setColor(gc, C.BLACK)
-    local title = "SELECT MODE"
-    local tw = gc:getStringWidth(title)
-    gc:drawString(title, SW/2 - tw/2, 2, "top")
+    UI.drawTitle(gc, "SELECT MODE", 2)
 
-    local items = {
-        {label="Pass & Play",    desc="2 players, hot-seat"},
-        {label="vs AI (Easy)",   desc="beginner opponent"},
-        {label="vs AI (Medium)", desc="smarter opponent"},
-        {label="vs AI (Hard)",   desc="expert challenge"},
-    }
+    UI.drawMenuList(gc, MENU_MODE_ITEMS, SW/2 - 130, 55, 260, 26, 4, menu.menuIdx, {
+        textColor = C.BLACK,
+        descColor = C.LABEL,
+        font = UI.F.BODY,
+        descFont = UI.F.SMALL,
+        selFont = UI.F.BODY_B,
+    })
 
-    local startY = 55
-    local itemH = 30
-
-    for i, item in ipairs(items) do
-        local iy = startY + (i-1) * itemH
-
-        if i == menu.menuIdx then
-            setColor(gc, C.MENU_SEL)
-            gc:fillRect(SW/2 - 130, iy, 260, 26)
-        end
-        setColor(gc, C.MENU_BORDER)
-        gc:drawRect(SW/2 - 130, iy, 260, 26)
-
-        setColor(gc, C.BLACK)
-        gc:setFont("sansserif", i == menu.menuIdx and "b" or "r", 11)
-        gc:drawString(item.label, SW/2 - 120, iy + 3, "top")
-
-        setColor(gc, C.LABEL)
-        gc:setFont("sansserif", "r", 8)
-        gc:drawString(item.desc, SW/2 - 120, iy + 16, "top")
-    end
-
-    gc:setFont("sansserif", "r", 8)
-    setColor(gc, C.LABEL)
-    local hint = "[▲▼] navigate   [enter] select   [esc] back"
-    local hw = gc:getStringWidth(hint)
-    gc:drawString(hint, SW/2 - hw/2, SH - 16, "top")
-    gc:setFont("sansserif", "r", 10)
+    UI.drawHint(gc, "[▲▼] navigate   [enter] select   [esc] back")
 end
 
 local function drawSettingsMenu(gc, menu)
-    setColor(gc, C.BG)
-    gc:fillRect(0, 0, SW, SH)
+    UI.drawPanel(gc, 0, 0, SW, SH, C.BG)
 
-    gc:setFont("sansserif", "b", 20)
-    setColor(gc, C.BLACK)
-    local title = "SETTINGS"
-    local tw = gc:getStringWidth(title)
-    gc:drawString(title, SW/2 - tw/2, 2, "top")
-
-    local settings = {
-        {label="Soldiers",    key="soldiersPerPlayer", values={"1","2","3"}},
-        {label="Obstacles",   key="obstacleDifficulty", values={"None","Easy","Medium","Hard"}},
-        {label="Time Limit",  key="turnTimeSetting", values={"30s","60s","Unlimited"}},
-    }
+    UI.drawTitle(gc, "SETTINGS", 2)
 
     local startY = 40
     local itemH = 30
+    local itemW = 280
+    local itemX = SW/2 - itemW/2
 
-    for i, s in ipairs(settings) do
+    for i, s in ipairs(MENU_SETTINGS_ITEMS) do
         local iy = startY + (i-1) * itemH
 
-        if i == menu.settingsIdx then
-            setColor(gc, C.MENU_SEL)
-            gc:fillRect(SW/2 - 140, iy, 280, 26)
-        end
-
-        gc:setFont("sansserif", "r", 11)
-        setColor(gc, C.BLACK)
-        gc:drawString(s.label, SW/2 - 130, iy + 3, "top")
-
-        -- value display
         local val = menu[s.key]
         local valStr = tostring(val)
         if s.key == "turnTimeSetting" then
@@ -1129,48 +1332,50 @@ local function drawSettingsMenu(gc, menu)
             else valStr = val .. "s" end
         end
 
-        gc:setFont("sansserif", "b", 11)
-        setColor(gc, C.MENU_TEXT)
-        local vw = gc:getStringWidth(valStr)
-        gc:drawString(valStr, SW/2 + 110 - vw, iy + 3, "top")
-
-        -- arrows
-        setColor(gc, C.LABEL)
-        gc:setFont("sansserif", "r", 14)
-        gc:drawString("◀", SW/2 + 115, iy + 1, "top")
-        gc:drawString("▶", SW/2 + 132, iy + 1, "top")
+        UI.drawValueSelector(gc, itemX, iy, itemW, 26, s.label, valStr, i == menu.settingsIdx)
     end
 
-    -- buttons
-    local btnY = startY + #settings * itemH + 6
-    local buttons = {
-        {label="Start Game", isStart=true},
-        {label="Back",       isStart=false},
+    local btnY = startY + #MENU_SETTINGS_ITEMS * itemH + 6
+
+    for i, btn in ipairs(MENU_SETTINGS_BUTTONS) do
+        local iy = btnY + (i-1) * 28
+        local isSelected = menu.settingsIdx == #MENU_SETTINGS_ITEMS + i
+        UI.drawButton(gc, SW/2 - 80, iy, 160, 24, btn.label, isSelected, {
+            font = {"sansserif", "r", 12},
+            selFont = {"sansserif", "b", 12},
+        })
+    end
+
+    UI.drawHint(gc, "[▲▼] nav  [◀▶] change  [enter] select  [esc] back")
+end
+
+local function drawHelpPage(gc)
+    UI.drawPanel(gc, 0, 0, SW, SH, C.BG)
+
+    UI.drawTitle(gc, "HOW TO PLAY", 2)
+
+    local helpLines = {
+        {title="Objective", body="Destroy enemy soldiers by firing math function trajectories."},
+        {title="Controls", body="Type f(x) on keypad, press [enter] to fire.  [h] for help."},
+        {title="Functions", body="sin cos tan sqrt log ln abs exp  pi e  x  + - * / ^ ( )"},
+        {title="Aiming", body="y = f(x) is shifted vertically to pass through your soldier."},
+        {title="History", body="[up] or [down] to browse and reuse previous expressions."},
+        {title="Templates", body="[tab] to open a grid of common function templates."},
+        {title="Shortcuts", body="[enter] fire  [tab] tmpl  [esc] quit  [up/down] hist  [L/R] cursor"},
     }
 
-    for i, btn in ipairs(buttons) do
-        local iy = btnY + (i-1) * 28
-        local isSelected = menu.settingsIdx == #settings + i
-
-        if isSelected then
-            setColor(gc, C.MENU_SEL)
-            gc:fillRect(SW/2 - 80, iy, 160, 24)
-        end
-        setColor(gc, C.MENU_BORDER)
-        gc:drawRect(SW/2 - 80, iy, 160, 24)
-
-        gc:setFont("sansserif", isSelected and "b" or "r", 12)
+    local y = 36
+    for _, line in ipairs(helpLines) do
         setColor(gc, C.BLACK)
-        local lw = gc:getStringWidth(btn.label)
-        gc:drawString(btn.label, SW/2 - lw/2, iy + 2, "top")
+        UI.setFont(gc, UI.F.BODY_B)
+        gc:drawString(line.title, 8, y, "top")
+        setColor(gc, C.LABEL)
+        UI.setFont(gc, UI.F.TINY)
+        gc:drawString(line.body, 8, y + 12, "top")
+        y = y + 23
     end
 
-    gc:setFont("sansserif", "r", 8)
-    setColor(gc, C.LABEL)
-    local hint = "[▲▼] nav  [◀▶] change  [enter] select  [esc] back"
-    local hw = gc:getStringWidth(hint)
-    gc:drawString(hint, SW/2 - hw/2, SH - 16, "top")
-    gc:setFont("sansserif", "r", 10)
+    UI.drawHint(gc, "[esc] back to menu   [h] in-game for help")
 end
 
 -- ============================================================
@@ -1182,13 +1387,13 @@ local function drawGrid(gc)
 
     setColor(gc, C.GRID_MIN)
     for x = WORLD_X_MIN, WORLD_X_MAX, 0.5 do
-        local sx, _ = gameToScreen(x, 0)
+        local sx = ORIGIN_X + x * SCALE
         if sx >= 0 and sx <= SW then
             gc:drawLine(sx, syMin, sx, syMax)
         end
     end
     for y = WORLD_Y_MIN, WORLD_Y_MAX, 0.5 do
-        local _, sy = gameToScreen(0, y)
+        local sy = ORIGIN_Y - y * SCALE
         if sy >= syMin and sy <= syMax then
             gc:drawLine(0, sy, SW, sy)
         end
@@ -1196,13 +1401,13 @@ local function drawGrid(gc)
 
     setColor(gc, C.GRID_MAJ)
     for x = WORLD_X_MIN, WORLD_X_MAX, 1 do
-        local sx, _ = gameToScreen(x, 0)
+        local sx = ORIGIN_X + x * SCALE
         if sx >= 0 and sx <= SW then
             gc:drawLine(sx, syMin, sx, syMax)
         end
     end
     for y = WORLD_Y_MIN, WORLD_Y_MAX, 1 do
-        local _, sy = gameToScreen(0, y)
+        local sy = ORIGIN_Y - y * SCALE
         if sy >= syMin and sy <= syMax then
             gc:drawLine(0, sy, SW, sy)
         end
@@ -1210,7 +1415,7 @@ local function drawGrid(gc)
 end
 
 local function drawAxes(gc)
-    local ox, oy = gameToScreen(0, 0)
+    local ox, oy = ORIGIN_X, ORIGIN_Y
 
     setColor(gc, C.AXIS)
     gc:setPen("thin", "smooth")
@@ -1218,10 +1423,10 @@ local function drawAxes(gc)
     gc:drawLine(ox, GRAPH_TOP, ox, GRAPH_BOT)
 
     setColor(gc, C.LABEL)
-    gc:setFont("sansserif", "r", 8)
+    UI.setFont(gc, UI.F.SMALL)
     for x = -10, 10, 1 do
         if x ~= 0 then
-            local sx, _ = gameToScreen(x, 0)
+            local sx = ORIGIN_X + x * SCALE
             if sx > 5 and sx < SW - 5 then
                 gc:drawLine(sx, oy - 3, sx, oy + 3)
                 local label = tostring(x)
@@ -1232,7 +1437,7 @@ local function drawAxes(gc)
     end
     for y = -5, 5, 1 do
         if y ~= 0 then
-            local _, sy = gameToScreen(0, y)
+            local sy = ORIGIN_Y - y * SCALE
             if sy > GRAPH_TOP + 5 and sy < GRAPH_BOT - 5 then
                 gc:drawLine(ox - 3, sy, ox + 3, sy)
                 local label = tostring(y)
@@ -1240,7 +1445,7 @@ local function drawAxes(gc)
             end
         end
     end
-    gc:setFont("sansserif", "r", 10)
+    UI.setFont(gc, UI.F.BODY)
 end
 
 local function drawObstacles(gc, g)
@@ -1257,53 +1462,115 @@ local function drawObstacles(gc, g)
         -- draw holes (cutouts where projectiles hit)
         if obs.holes then
             for _, hole in ipairs(obs.holes) do
-                local hx, hy = gameToScreen(hole.x, hole.y)
+                local hx = ORIGIN_X + hole.x * SCALE
+                local hy = ORIGIN_Y - hole.y * SCALE
                 local hr = hole.r * SCALE
-                -- fill the hole with background color
                 setColor(gc, C.GRID_BG)
                 gc:fillArc(hx - hr, hy - hr, hr * 2, hr * 2, 0, 360)
-                -- redraw grid lines inside the hole so they show through
                 local hr2 = hr * hr
-                local function inHoleY(sx) return math.sqrt(math.max(0, hr2 - (sx - hx)^2)) end
-                local function inHoleX(sy) return math.sqrt(math.max(0, hr2 - (sy - hy)^2)) end
-                -- minor grid
+                local wxLo = hole.x - hole.r
+                local wxHi = hole.x + hole.r
+                local wyLo = hole.y - hole.r
+                local wyHi = hole.y + hole.r
+
+                -- minor grid (0.5 spacing) — integer-indexed loop avoids float accumulation
                 setColor(gc, C.GRID_MIN)
-                for x = WORLD_X_MIN, WORLD_X_MAX, 0.5 do
-                    local sx, _ = gameToScreen(x, 0)
-                    if math.abs(sx - hx) < hr then
-                        local dy = inHoleY(sx)
+                local iStart = math.ceil(wxLo / 0.5)
+                local iEnd = math.floor(wxHi / 0.5)
+                for i = iStart, iEnd do
+                    local x = i * 0.5
+                    if x >= WORLD_X_MIN and x <= WORLD_X_MAX then
+                        local sx = ORIGIN_X + x * SCALE
+                        local dx = sx - hx
+                        local dy = math.sqrt(math.max(0, hr2 - dx * dx))
                         gc:drawLine(sx, math.max(GRAPH_TOP, hy - dy), sx, math.min(GRAPH_BOT, hy + dy))
                     end
                 end
-                for y = WORLD_Y_MIN, WORLD_Y_MAX, 0.5 do
-                    local _, sy = gameToScreen(0, y)
-                    if math.abs(sy - hy) < hr then
-                        local dx = inHoleX(sy)
+                iStart = math.ceil(wyLo / 0.5)
+                iEnd = math.floor(wyHi / 0.5)
+                for i = iStart, iEnd do
+                    local y = i * 0.5
+                    if y >= WORLD_Y_MIN and y <= WORLD_Y_MAX then
+                        local sy = ORIGIN_Y - y * SCALE
+                        local dy = sy - hy
+                        local dx = math.sqrt(math.max(0, hr2 - dy * dy))
                         gc:drawLine(math.max(0, hx - dx), sy, math.min(SW, hx + dx), sy)
                     end
                 end
-                -- major grid
+
+                -- major grid (1 spacing)
                 setColor(gc, C.GRID_MAJ)
-                for x = WORLD_X_MIN, WORLD_X_MAX, 1 do
-                    local sx, _ = gameToScreen(x, 0)
-                    if math.abs(sx - hx) < hr then
-                        local dy = inHoleY(sx)
+                for x = math.ceil(wxLo), math.floor(wxHi) do
+                    if x >= WORLD_X_MIN and x <= WORLD_X_MAX then
+                        local sx = ORIGIN_X + x * SCALE
+                        local dx = sx - hx
+                        local dy = math.sqrt(math.max(0, hr2 - dx * dx))
                         gc:drawLine(sx, math.max(GRAPH_TOP, hy - dy), sx, math.min(GRAPH_BOT, hy + dy))
                     end
                 end
-                for y = WORLD_Y_MIN, WORLD_Y_MAX, 1 do
-                    local _, sy = gameToScreen(0, y)
-                    if math.abs(sy - hy) < hr then
-                        local dx = inHoleX(sy)
+                for y = math.ceil(wyLo), math.floor(wyHi) do
+                    if y >= WORLD_Y_MIN and y <= WORLD_Y_MAX then
+                        local sy = ORIGIN_Y - y * SCALE
+                        local dy = sy - hy
+                        local dx = math.sqrt(math.max(0, hr2 - dy * dy))
                         gc:drawLine(math.max(0, hx - dx), sy, math.min(SW, hx + dx), sy)
                     end
                 end
+
+                -- redraw axis lines that intersect the hole
+                setColor(gc, C.AXIS)
+                gc:setPen("thin", "smooth")
+                if math.abs(ORIGIN_Y - hy) < hr then
+                    local halfChord = math.sqrt(math.max(0, hr2 - (ORIGIN_Y - hy)^2))
+                    gc:drawLine(math.max(0, hx - halfChord), ORIGIN_Y,
+                        math.min(SW, hx + halfChord), ORIGIN_Y)
+                end
+                if math.abs(ORIGIN_X - hx) < hr then
+                    local halfChord = math.sqrt(math.max(0, hr2 - (ORIGIN_X - hx)^2))
+                    gc:drawLine(ORIGIN_X, math.max(GRAPH_TOP, hy - halfChord),
+                        ORIGIN_X, math.min(GRAPH_BOT, hy + halfChord))
+                end
+
+                -- redraw axis tick marks and labels inside the hole
+                setColor(gc, C.LABEL)
+                UI.setFont(gc, UI.F.SMALL)
+                if math.abs(ORIGIN_Y - hy) < hr then
+                    local halfChord = math.sqrt(math.max(0, hr2 - (ORIGIN_Y - hy)^2))
+                    local txLo = (hx - halfChord - ORIGIN_X) / SCALE
+                    local txHi = (hx + halfChord - ORIGIN_X) / SCALE
+                    for xTick = math.max(-10, math.ceil(txLo)), math.min(10, math.floor(txHi)) do
+                        if xTick ~= 0 then
+                            local sx = ORIGIN_X + xTick * SCALE
+                            if sx > 5 and sx < SW - 5 then
+                                gc:drawLine(sx, ORIGIN_Y - 3, sx, ORIGIN_Y + 3)
+                                local label = tostring(xTick)
+                                gc:drawString(label, sx - gc:getStringWidth(label) / 2, ORIGIN_Y + 5)
+                            end
+                        end
+                    end
+                end
+                if math.abs(ORIGIN_X - hx) < hr then
+                    local halfChord = math.sqrt(math.max(0, hr2 - (ORIGIN_X - hx)^2))
+                    local tyLo = (ORIGIN_Y - hy - halfChord) / SCALE
+                    local tyHi = (ORIGIN_Y - hy + halfChord) / SCALE
+                    for yTick = math.max(-5, math.ceil(tyLo)), math.min(5, math.floor(tyHi)) do
+                        if yTick ~= 0 then
+                            local sy = ORIGIN_Y - yTick * SCALE
+                            if sy > GRAPH_TOP + 5 and sy < GRAPH_BOT - 5 then
+                                gc:drawLine(ORIGIN_X - 3, sy, ORIGIN_X + 3, sy)
+                                local label = tostring(yTick)
+                                gc:drawString(label, ORIGIN_X - 5 - gc:getStringWidth(label), sy - 4)
+                            end
+                        end
+                    end
+                end
+                UI.setFont(gc, UI.F.BODY)
             end
         end
     end
 end
 
-local function drawSoldier(gc, g, playerIdx, sol, isActive)
+local function drawSoldier(gc, playerIdx, sol, isActive)
     local sx, sy = gameToScreen(sol.x, sol.y)
     if not sol.alive then return end
 
@@ -1381,11 +1648,11 @@ local function drawHUDInfo(gc, g)
     local player = g.players[g.turn]
     local turnLabel = (player.type == "ai") and "AI Turn" or "Player " .. g.turn
 
-    gc:setFont("sansserif", "b", 8)
+    UI.setFont(gc, UI.F.SMALL_B)
     setColor(gc, getPlayerColor(g.turn))
     gc:drawString(turnLabel, 4, 4, "top")
 
-    gc:setFont("sansserif", "r", 7)
+    UI.setFont(gc, UI.F.TINY)
     setColor(gc, C.LABEL)
     gc:drawString(timeStr, 4, 14, "top")
 
@@ -1393,23 +1660,10 @@ local function drawHUDInfo(gc, g)
     local alive1 = countAlive(g.players[1])
     local alive2 = countAlive(g.players[2])
     local scoreStr = alive1 .. " vs " .. alive2
-    gc:setFont("sansserif", "r", 7)
+    UI.setFont(gc, UI.F.TINY)
     setColor(gc, C.LABEL)
     local sw = gc:getStringWidth(scoreStr)
     gc:drawString(scoreStr, SW - 4 - sw, 4, "top")
-
-    -- soldier indicator: below turn label, left side
-    local activeSol = getActiveSoldier(g)
-    if activeSol and g.soldiersPerPlayer > 1 then
-        local soldierIdx = 0
-        for i, sol in ipairs(player.soldiers) do
-            if sol == activeSol then soldierIdx = i; break end
-        end
-        local solStr = "Soldier " .. soldierIdx .. "/" .. g.soldiersPerPlayer
-        gc:setFont("sansserif", "r", 7)
-        setColor(gc, C.LABEL)
-        gc:drawString(solStr, 4, 24, "top")
-    end
 end
 
 local function drawInputBar(gc, g)
@@ -1428,14 +1682,14 @@ local function drawInputBar(gc, g)
     -- AI thinking indicator
     if g.players[g.turn].type == "ai" then
         setColor(gc, C.AI_THINK)
-        gc:setFont("sansserif", "r", 8)
+        UI.setFont(gc, UI.F.SMALL)
         gc:drawString("AI is thinking...", 6, iy + 9, "middle")
         return
     end
 
     -- "f(x) =" label
     setColor(gc, 0x444444)
-    gc:setFont("sansserif", "r", 8)
+    UI.setFont(gc, UI.F.SMALL)
     gc:drawString("f(x) =", 4, iy + 9, "middle")
 
     local promptW = gc:getStringWidth("f(x) =") + 10
@@ -1445,30 +1699,36 @@ local function drawInputBar(gc, g)
     setColor(gc, 0xBBBBBB)
     gc:drawRect(promptW - 2, iy + 2, SW - promptW - 4, 14)
 
-    if g.inputBuffer == "" then
+    if g.inputBuf.text == "" then
         setColor(gc, 0xBBBBBB)
-        gc:setFont("sansserif", "r", 8)
+        UI.setFont(gc, UI.F.SMALL)
         gc:drawString("type expression...", promptW + 2, iy + 9, "middle")
     else
         setColor(gc, 0x000000)
-        gc:setFont("sansserif", "r", 8)
-        gc:drawString(g.inputBuffer, promptW + 2, iy + 9, "middle")
+        UI.setFont(gc, UI.F.SMALL)
+        gc:drawString(g.inputBuf.text, promptW + 2, iy + 9, "middle")
     end
 
-    if g.fnError then
+    if g.inputBuf.error then
         setColor(gc, 0xBB0000)
-        gc:setFont("sansserif", "r", 7)
-        gc:drawString("err: " .. g.fnError, 4, iy + 22, "middle")
-        gc:setFont("sansserif", "r", 8)
+        UI.setFont(gc, UI.F.TINY)
+        gc:drawString("err: " .. g.inputBuf.error, 4, iy + 22, "middle")
     end
 
-    if g.inputBuffer ~= "" then
+    if g.inputBuf.text ~= "" then
         local ms = timer.getMilliSecCounter()
         if (ms % 800) < 400 then
             setColor(gc, C.CURSOR)
-            local cursorX = promptW + 2 + gc:getStringWidth(g.inputBuffer:sub(1, g.cursorPos))
+            local cursorX = promptW + 2 + gc:getStringWidth(g.inputBuf.text:sub(1, g.inputBuf.cursor))
             gc:drawLine(cursorX, iy + 4, cursorX, iy + 14)
         end
+    end
+
+    if g.shotHistory and #g.shotHistory > 0 then
+        setColor(gc, 0x888888)
+        UI.setFont(gc, UI.F.TINY)
+        local tw = gc:getStringWidth("[d] details")
+        gc:drawString("[d] details", SW - tw - 4, iy + INPUT_H - 13, "top")
     end
 end
 
@@ -1484,34 +1744,28 @@ local function drawTemplateMenu(gc, g)
     local mx = (SW - menuW) / 2
     local my = (GRAPH_BOT - menuH) / 2
 
-    setColor(gc, C.MENU_BG)
-    gc:fillRect(mx, my, menuW, menuH)
-    setColor(gc, C.MENU_BORDER)
-    gc:drawRect(mx, my, menuW, menuH)
+    UI.drawPanel(gc, mx, my, menuW, menuH, C.MENU_BG, C.MENU_BORDER)
 
     setColor(gc, C.MENU_TEXT)
-    gc:setFont("sansserif", "b", 9)
-    local title = "TEMPLATES  (tab to close)"
-    local tw = gc:getStringWidth(title)
-    gc:drawString(title, mx + menuW/2 - tw/2, my + 4)
-    gc:setFont("sansserif", "r", 9)
+    UI.setFont(gc, UI.F.TINY_B)
+    UI.drawCentered(gc, "TEMPLATES  (tab to close)", mx, my + 4, menuW, "top")
 
+    UI.setFont(gc, UI.F.TINY)
     for i, tmpl in ipairs(TEMPLATES) do
         local row = math.floor((i - 1) / cols)
         local col = (i - 1) % cols
         local bx = mx + pad + col * (cellW + pad)
         local by = my + pad + 16 + row * (cellH + pad)
 
-        if i == g.templateMenuIdx then
+        local isSel = (i == g.templateMenuIdx)
+        if isSel then
             setColor(gc, C.MENU_SEL)
             gc:fillRect(bx, by, cellW, cellH)
         end
-        setColor(gc, i == g.templateMenuIdx and C.BLACK or C.MENU_TEXT)
+        setColor(gc, isSel and C.BLACK or C.MENU_TEXT)
         gc:drawRect(bx, by, cellW, cellH)
-        local lw = gc:getStringWidth(tmpl.label)
-        gc:drawString(tmpl.label, bx + cellW/2 - lw/2, by + 4)
+        UI.drawCentered(gc, tmpl.label, bx, by + 4, cellW, "top")
     end
-    gc:setFont("sansserif", "r", 10)
 end
 
 local function drawHistoryMenu(gc, g)
@@ -1522,35 +1776,102 @@ local function drawHistoryMenu(gc, g)
         return
     end
 
-    local cellH = 20
-    local pad = 4
-    local menuW = 260
-    local menuH = math.min(#items, 6) * (cellH + pad) + pad + 16
-    local mx = (SW - menuW) / 2
-    local my = (GRAPH_BOT - menuH) / 2
+    UI.drawPopupMenu(gc, items, g.historyIdx, "HISTORY  (up/down, enter)",
+        nil, nil, 260, 20, 6, {pad = 4})
+end
 
-    setColor(gc, C.MENU_BG)
-    gc:fillRect(mx, my, menuW, menuH)
-    setColor(gc, C.MENU_BORDER)
-    gc:drawRect(mx, my, menuW, menuH)
+local function drawDetailsPanel(gc, g)
+    if not g.showDetails then return end
 
-    setColor(gc, C.MENU_TEXT)
-    gc:setFont("sansserif", "b", 9)
-    local title = "HISTORY  (up/down, enter)"
-    local tw = gc:getStringWidth(title)
-    gc:drawString(title, mx + menuW/2 - tw/2, my + 4)
-    gc:setFont("sansserif", "r", 9)
+    local pw, ph = 290, 200
+    local px = (SW - pw) / 2
+    local py = (SH - ph) / 2 - 17
+    local maxVisible = 12
 
-    for i = 1, math.min(#items, 6) do
-        local by = my + pad + 16 + (i-1) * (cellH + pad)
-        if i == g.historyIdx then
-            setColor(gc, C.MENU_SEL)
-            gc:fillRect(mx + pad, by, menuW - pad*2, cellH)
+    UI.drawPanel(gc, px, py, pw, ph, C.MENU_BG, C.MENU_BORDER)
+
+    setColor(gc, C.BLACK)
+    UI.setFont(gc, UI.F.BODY_B)
+    UI.drawCentered(gc, "SHOT DETAILS", px, py + 4, pw, "top")
+
+    UI.setFont(gc, UI.F.TINY_B)
+    setColor(gc, C.LABEL)
+    gc:drawString("   # P  Equation                  Angle  Result", px + 6, py + 20)
+
+    local shots = g.shotHistory
+    if #shots == 0 then
+        setColor(gc, C.LABEL)
+        UI.setFont(gc, UI.F.TINY)
+        UI.drawCentered(gc, "(no shots yet)", px, py + 60, pw, "top")
+    else
+        local startIdx = math.max(1, #shots - g.detailsScroll - maxVisible + 1)
+        local endIdx = math.min(#shots, startIdx + maxVisible - 1)
+        local iy = py + 32
+        UI.setFont(gc, UI.F.TINY)
+        for i = startIdx, endIdx do
+            local s = shots[i]
+            local numStr = tostring(i)
+            local playerStr = "P" .. s.player
+            local funcStr = s.func
+            local angleStr = string.format("%.0f", s.angle)
+            local resultStr = s.result
+
+            local resultCol = C.LABEL
+            if resultStr == "hit" then
+                resultCol = 0x228B22
+            elseif resultStr == "team kill" then
+                resultCol = 0xCC0000
+            elseif resultStr == "miss" then
+                resultCol = 0x888888
+            elseif resultStr == "obstacle" then
+                resultCol = 0xCC8800
+            end
+
+            setColor(gc, C.BLACK)
+            local prefix = string.format("%3s %s %-20s %4s ",
+                numStr, playerStr, funcStr, angleStr)
+            gc:drawString(prefix, px + 6, iy)
+            local prefixW = gc:getStringWidth(prefix)
+            setColor(gc, resultCol)
+            gc:drawString(resultStr, px + 6 + prefixW, iy)
+            iy = iy + 14
         end
-        setColor(gc, i == g.historyIdx and C.BLACK or C.MENU_TEXT)
-        gc:drawString(items[i], mx + pad + 4, by + 3)
     end
-    gc:setFont("sansserif", "r", 10)
+
+    -- page info & close
+    local totalPages = math.max(1, math.ceil(#shots / maxVisible))
+    local curPage = math.floor(g.detailsScroll / maxVisible) + 1
+    local pageStr = "Page " .. curPage .. " / " .. totalPages
+
+    setColor(gc, C.LABEL)
+    UI.setFont(gc, UI.F.TINY)
+    local pageW = gc:getStringWidth(pageStr)
+    gc:drawString(pageStr, px + pw - 6 - pageW, py + ph - 27, "top")
+    local closeStr = "[d] close"
+    local closeW = gc:getStringWidth(closeStr)
+    gc:drawString(closeStr, px + pw - 6 - closeW, py + ph - 17, "top")
+
+    -- page-flip buttons (right corner)
+    if g.detailsScroll > 0 then
+        local btnW = 50
+        local bx = px + pw - btnW - 8
+        UI.setFont(gc, UI.F.TINY_B)
+        setColor(gc, C.MENU_BORDER)
+        gc:fillRect(bx, py + 20, btnW, 14)
+        setColor(gc, C.BG)
+        local tw = gc:getStringWidth("Pg Up")
+        gc:drawString("Pg Up", bx + (btnW - tw) / 2, py + 21, "top")
+    end
+    if g.detailsScroll < math.max(0, #shots - maxVisible) then
+        local btnW = 50
+        local bx = px + pw - btnW - 8
+        UI.setFont(gc, UI.F.TINY_B)
+        setColor(gc, C.MENU_BORDER)
+        gc:fillRect(bx, py + ph - 34, btnW, 14)
+        setColor(gc, C.BG)
+        local tw = gc:getStringWidth("Pg Dn")
+        gc:drawString("Pg Dn", bx + (btnW - tw) / 2, py + ph - 33, "top")
+    end
 end
 
 local function drawExplosion(gc, g)
@@ -1601,13 +1922,13 @@ local function drawMessage(gc, g)
     local alpha = g.messageTimer > 0.6 and 1 or g.messageTimer / 0.6
     local col = lerpColor(C.BG, C.MSG, alpha)
     setColor(gc, col)
-    gc:setFont("sansserif", "b", 16)
+    UI.setFont(gc, {"sansserif", "b", 16})
     local sx, sy = gameToScreen(g.messageX or 0, g.messageY or 0)
     local mw = gc:getStringWidth(g.message)
     sx = clamp(sx, mw/2 + 4, SW - mw/2 - 4)
     sy = clamp(sy, GRAPH_TOP + 16, GRAPH_BOT - 16)
     gc:drawString(g.message, sx - mw/2, sy)
-    gc:setFont("sansserif", "r", 10)
+    UI.setFont(gc, UI.F.BODY)
 end
 
 local function drawGameOver(gc, g)
@@ -1617,18 +1938,13 @@ local function drawGameOver(gc, g)
     local px = SW/2 - pw/2
     local py = GRAPH_TOP + GRAPH_H/2 - ph/2 - 5
 
-    setColor(gc, C.BG)
-    gc:fillRect(px, py, pw, ph)
-    setColor(gc, C.MENU_BORDER)
-    gc:drawRect(px, py, pw, ph)
+    UI.drawPanel(gc, px, py, pw, ph, C.BG, C.MENU_BORDER)
 
     local cy = py + 30
 
     setColor(gc, C.BLACK)
-    gc:setFont("sansserif", "b", 20)
-    local goText = "GAME OVER"
-    local goW = gc:getStringWidth(goText)
-    gc:drawString(goText, SW/2 - goW/2, cy)
+    UI.setFont(gc, UI.F.TITLE)
+    UI.drawCentered(gc, "GAME OVER", px, cy - 15, pw, "top")
 
     -- determine winner
     local winPlayer = 1
@@ -1638,7 +1954,7 @@ local function drawGameOver(gc, g)
         winPlayer = nil
     end
 
-    gc:setFont("sansserif", "r", 13)
+    UI.setFont(gc, {"sansserif", "r", 13})
     local winText
     if winPlayer then
         local ptype = g.players[winPlayer].type == "ai" and "AI" or "Player " .. winPlayer
@@ -1646,36 +1962,27 @@ local function drawGameOver(gc, g)
     else
         winText = "Draw!"
     end
-    local winW = gc:getStringWidth(winText)
     setColor(gc, getPlayerColor(winPlayer or 1))
-    gc:drawString(winText, SW/2 - winW/2, cy + 28)
+    UI.drawCentered(gc, winText, px, cy + 28, pw, "top")
 
     -- scores
-    gc:setFont("sansserif", "r", 10)
+    UI.setFont(gc, UI.F.BODY)
     setColor(gc, C.BLACK)
     local scoreStr = "Red: " .. countAlive(g.players[1]) .. "  |  Blue: " .. countAlive(g.players[2])
-    local sw2 = gc:getStringWidth(scoreStr)
-    gc:drawString(scoreStr, SW/2 - sw2/2, cy + 48)
+    UI.drawCentered(gc, scoreStr, px, cy + 48, pw, "top")
 
     -- buttons
-    gc:setFont("sansserif", "r", 11)
     local btnY = py + ph - 30
     local btns = {
         {label="Play Again", x=px + 20, w=80},
         {label="Main Menu",  x=px + 130, w=80},
     }
     for i, btn in ipairs(btns) do
-        if i == g.gameoverIdx then
-            setColor(gc, C.MENU_SEL)
-            gc:fillRect(btn.x, btnY, btn.w, 22)
-        end
-        setColor(gc, C.MENU_BORDER)
-        gc:drawRect(btn.x, btnY, btn.w, 22)
-        local lw = gc:getStringWidth(btn.label)
-        setColor(gc, C.BLACK)
-        gc:drawString(btn.label, btn.x + btn.w/2 - lw/2, btnY + 4, "top")
+        UI.drawButton(gc, btn.x, btnY, btn.w, 22, btn.label, i == g.gameoverIdx, {
+            font = UI.F.BODY,
+            selFont = UI.F.BODY_B,
+        })
     end
-    gc:setFont("sansserif", "r", 10)
 end
 
 -- ============================================================
@@ -1702,7 +2009,7 @@ local function drawGame(gc, g)
             if sol.alive then
                 local isActive = (pi == g.turn and g.gamePhase == "input" and
                     sol == getActiveSoldier(g))
-                drawSoldier(gc, g, pi, sol, isActive)
+                drawSoldier(gc, pi, sol, isActive)
             end
         end
     end
@@ -1718,6 +2025,7 @@ local function drawGame(gc, g)
     drawGameOver(gc, g)
     drawTemplateMenu(gc, g)
     drawHistoryMenu(gc, g)
+    drawDetailsPanel(gc, g)
 end
 
 -- ============================================================
@@ -1759,14 +2067,33 @@ local function addHistory(g, funcStr)
     end
 end
 
+local function addShotHistory(g, funcStr, playerIdx, turn, traj)
+    local angle = 0
+    if traj and #traj >= 2 then
+        local dx = traj[2][1] - traj[1][1]
+        local dy = traj[2][2] - traj[1][2]
+        angle = math.atan2(dy, dx) * 180 / math.pi
+    end
+    g.shotHistory[#g.shotHistory + 1] = {
+        func = funcStr,
+        player = playerIdx,
+        turn = turn,
+        angle = angle,
+        result = "fired",
+    }
+    if #g.shotHistory > 50 then
+        table.remove(g.shotHistory, 1)
+    end
+end
+
 local function doFire(g)
     if g.gamePhase ~= "input" then return end
     local player = g.players[g.turn]
     if player.type == "ai" then return end
 
-    local rpn = parse(g.inputBuffer)
+    local rpn = parse(g.inputBuf.text)
     if not rpn then
-        g.fnError = "parse error"
+        g.inputBuf.error = "parse error"
         return
     end
 
@@ -1775,16 +2102,18 @@ local function doFire(g)
 
     local traj = computeTrajectory(rpn, sol.x, sol.y)
     if not traj then
-        g.fnError = "invalid function"
+        g.inputBuf.error = "invalid function"
         return
     end
 
-    addHistory(g, g.inputBuffer)
+    addHistory(g, g.inputBuf.text)
+    addShotHistory(g, g.inputBuf.text, g.turn, g.turn, traj)
+    g.firingEquation = g.inputBuf.text
     g.trajectory = traj
     g.trajectoryLen = #traj
     g.animIdx = 0
     g.gamePhase = "animating"
-    g.fnError = nil
+    g.inputBuf.error = nil
     g.previewRPN = nil
     g.previewTraj = nil
     g.timerPaused = true
@@ -1815,11 +2144,13 @@ local function aiFire(g)
         return
     end
 
+    addShotHistory(g, funcStr, g.turn, g.turn, traj)
+    g.firingEquation = funcStr
     g.trajectory = traj
     g.trajectoryLen = #traj
     g.animIdx = 0
     g.gamePhase = "animating"
-    g.fnError = nil
+    g.inputBuf.error = nil
     g.timerPaused = true
     g.aiChosenFunc = nil
     g.aiChosenSoldier = nil
@@ -1844,7 +2175,7 @@ local function updateAnimating(g, dt)
     end
 
     -- check collisions during animation
-    if g.animIdx >= 2 and not g.trajectoryHit then
+    if g.animIdx >= 2 and not g.obstacleHit then
         local trajSlice = {}
         for i = 1, g.animIdx do
             trajSlice[i] = g.trajectory[i]
@@ -1861,15 +2192,20 @@ local function updateAnimating(g, dt)
             -- truncate the trajectory so the line stops at the obstacle
             g.trajectoryLen = obsIdx
             g.animIdx = obsIdx
-            g.trajectoryHit = true
+            g.obstacleHit = true
             g.hitResult = {type="obstacle", x=pt[1], y=pt[2]}
+            if #g.shotHistory > 0 then
+                g.shotHistory[#g.shotHistory].result = "obstacle"
+            end
             return
         end
 
-        -- check soldier collisions (skip the firing soldier)
-        local hitIdx, hitTarget = checkAllSoldierCollisions(
-            trajSlice, g.players, g.firingPlayerIdx, g.firingSoldier)
-        if hitIdx then
+        -- check soldier collisions (multiple hits allowed, skip the firing soldier)
+        while true do
+            local hitIdx, hitTarget = checkAllSoldierCollisions(
+                trajSlice, g.players, g.firingPlayerIdx, g.firingSoldier)
+            if not hitIdx then break end
+
             local pt = g.trajectory[hitIdx]
             spawnExplosion(g, pt[1], pt[2])
             spawnParticles(g, pt[1], pt[2], 12)
@@ -1884,14 +2220,16 @@ local function updateAnimating(g, dt)
                 label = "HIT!"
             end
             showMessage(g, label, hitTarget.x, hitTarget.y)
-            g.trajectoryHit = true
+            g.anySoldierHit = true
             g.hitResult = {type="soldier", playerIdx=hitTarget.playerIdx, soldierIdx=hitTarget.soldierIdx}
+            if #g.shotHistory > 0 then
+                g.shotHistory[#g.shotHistory].result = (hitTarget.playerIdx == g.turn) and "team kill" or "hit"
+            end
 
             -- check win condition
             if countAlive(g.players[1]) == 0 or countAlive(g.players[2]) == 0 then
                 g.gameoverPending = true
             end
-            return
         end
     end
 end
@@ -1900,29 +2238,33 @@ local function updateResolve(g, dt)
     g.resolveTimer = g.resolveTimer + dt
     if g.resolveTimer > 1.0 then
         g.resolveTimer = 0
+        if not g.anySoldierHit and not g.obstacleHit and #g.shotHistory > 0 then
+            g.shotHistory[#g.shotHistory].result = "miss"
+        end
         if g.gameoverPending then
             g.phase = "gameover"
             g.gamePhase = "gameover"
             return
         end
         Game.nextTurn(g)
-        g.trajectoryHit = nil
+        g.obstacleHit = nil
+        g.anySoldierHit = false
     end
 end
 
 local function updatePreview(g)
     if g.gamePhase ~= "input" then return end
     if g.players[g.turn].type == "ai" then return end
-    if not g.previewDirty then return end
+    if not g.inputBuf.dirty then return end
 
-    g.previewDirty = false
+    g.inputBuf.dirty = false
     g.previewTimer = 0
     g.previewRPN = nil
     g.previewTraj = nil
 
-    if g.inputBuffer == "" then return end
+    if g.inputBuf.text == "" then return end
 
-    local rpn = parse(g.inputBuffer)
+    local rpn = parse(g.inputBuf.text)
     if not rpn then return end
     g.previewRPN = rpn
 
@@ -1948,7 +2290,8 @@ local function updateTimer(g, dt)
             showMessage(g, "TIME'S UP!", sol.x, sol.y)
         end
         Game.nextTurn(g)
-        g.trajectoryHit = nil
+        g.obstacleHit = nil
+        g.anySoldierHit = false
     end
 end
 
@@ -1957,7 +2300,7 @@ local function updateGame(g, dt)
     updateTimer(g, dt)
 
     -- update preview
-    if g.previewDirty then
+    if g.inputBuf.dirty then
         updatePreview(g)
     end
 
@@ -2028,78 +2371,58 @@ end
 --  15.  INPUT  HANDLING
 -- ============================================================
 
-local function insertAtCursor(buf, cursorPos, str)
-    local left = buf:sub(1, cursorPos)
-    local right = buf:sub(cursorPos + 1)
-    return left .. str .. right, cursorPos + #str
-end
-
-local function deleteAtCursor(buf, cursorPos)
-    if cursorPos == 0 then return buf, cursorPos end
-    if buf == "" then return buf, cursorPos end
-    local left = buf:sub(1, cursorPos - 1)
-    local right = buf:sub(cursorPos + 1)
-    return left .. right, cursorPos - 1
-end
-
-local function deleteForward(buf, cursorPos)
-    if cursorPos >= #buf then return buf, cursorPos end
-    local left = buf:sub(1, cursorPos)
-    local right = buf:sub(cursorPos + 2)
-    return left .. right, cursorPos
-end
-
 local function handleGameCharIn(g, ch)
-    if g.gamePhase ~= "input" then return end
+    if g.gamePhase ~= "input" then
+        if g.showDetails and ch == "d" then
+            g.showDetails = false
+        end
+        return
+    end
     if g.players[g.turn].type == "ai" then return end
 
-    -- valid characters for function input: digits, operators, parens, variables, letters
-    if ch:match("[%d%.%+%-%*%/%^%(%)xXyY]") then
-        g.inputBuffer, g.cursorPos = insertAtCursor(g.inputBuffer, g.cursorPos, ch:lower())
-        g.fnError = nil
-        g.previewDirty = true
-    elseif ch:match("%a") then
-        g.inputBuffer, g.cursorPos = insertAtCursor(g.inputBuffer, g.cursorPos, ch:lower())
-        g.fnError = nil
-        g.previewDirty = true
+    if ch == "h" then
+        menu.state = "help"
+        menu.savedGame = g
+        return
+    end
+
+    if ch == "d" then
+        g.showDetails = not g.showDetails
+        return
+    end
+
+    if ch:match("[%d%.%+%-%*%/%^%(%)xXyY%a]") then
+        g.inputBuf:insert(ch:lower())
     end
 end
 
 local function handleGameBackspace(g)
     if g.gamePhase ~= "input" then return end
     if g.players[g.turn].type == "ai" then return end
-    g.inputBuffer, g.cursorPos = deleteAtCursor(g.inputBuffer, g.cursorPos)
-    g.fnError = nil
-    g.previewDirty = true
+    g.inputBuf:backspace()
 end
 
 local function handleGameDelete(g)
     if g.gamePhase ~= "input" then return end
     if g.players[g.turn].type == "ai" then return end
-    g.inputBuffer, g.cursorPos = deleteForward(g.inputBuffer, g.cursorPos)
-    g.fnError = nil
-    g.previewDirty = true
+    g.inputBuf:deleteForward()
 end
 
 local function handleGameEnter(g)
+    if g.showDetails then
+        g.showDetails = false
+        return
+    end
     if g.showHistory then
-        -- insert selected history item into input buffer
         if g.historyIdx >= 1 and g.historyIdx <= #g.history then
-            g.inputBuffer = g.history[g.historyIdx]
-            g.cursorPos = #g.inputBuffer
-            g.fnError = nil
-            g.previewDirty = true
+            g.inputBuf:set(g.history[g.historyIdx])
         end
         g.showHistory = false
         return
     end
     if g.showTemplateMenu then
-        -- insert selected template
         if g.templateMenuIdx >= 1 and g.templateMenuIdx <= #TEMPLATES then
-            local tmpl = TEMPLATES[g.templateMenuIdx]
-            g.inputBuffer, g.cursorPos = insertAtCursor(g.inputBuffer, g.cursorPos, tmpl.insert)
-            g.fnError = nil
-            g.previewDirty = true
+            g.inputBuf:insert(TEMPLATES[g.templateMenuIdx].insert)
         end
         g.showTemplateMenu = false
         return
@@ -2107,13 +2430,7 @@ local function handleGameEnter(g)
     if g.gamePhase == "gameover" then
         if g.gameoverIdx == 1 then
             -- "Play Again" — restart with same settings
-            local settings = {
-                mode = g.mode,
-                soldiersPerPlayer = g.soldiersPerPlayer,
-                obstacleDifficulty = g.obstacleDifficulty,
-                turnTimeSetting = g.turnTimeSetting,
-            }
-            game = Game.create(settings)
+            game = Game.create(buildSettingsFromGame(g))
         else
             -- "Main Menu"
             menu.state = "mainMenu"
@@ -2129,6 +2446,10 @@ local function handleGameEnter(g)
 end
 
 local function handleGameEscape(g)
+    if g.showDetails then
+        g.showDetails = false
+        return
+    end
     if g.showTemplateMenu then
         g.showTemplateMenu = false
         return
@@ -2150,6 +2471,16 @@ local function handleGameTab(g)
 end
 
 local function handleGameArrow(g, key)
+    if g.showDetails then
+        local maxVisible = 12
+        local maxScroll = math.max(0, #g.shotHistory - maxVisible)
+        if key == "down" then
+            g.detailsScroll = math.min(g.detailsScroll + maxVisible, maxScroll)
+        elseif key == "up" then
+            g.detailsScroll = math.max(g.detailsScroll - maxVisible, 0)
+        end
+        return
+    end
     if g.showTemplateMenu then
         local cols = 4
         local rows = math.ceil(#TEMPLATES / cols)
@@ -2196,12 +2527,12 @@ local function handleGameArrow(g, key)
 
     if g.gamePhase == "input" then
         if key == "left" then
-            g.cursorPos = math.max(0, g.cursorPos - 1)
+            g.inputBuf:moveLeft()
         elseif key == "right" then
-            g.cursorPos = math.min(#g.inputBuffer, g.cursorPos + 1)
-        elseif key == "up" then
+            g.inputBuf:moveRight()
+        elseif key == "up" or key == "down" then
             g.showHistory = true
-            g.historyIdx = 1
+            g.historyIdx = (key == "up") and 1 or #g.history
         end
     end
 end
@@ -2226,33 +2557,32 @@ function Menu.create()
 end
 
 local function handleMainMenuEnter(menu)
-    if menu.menuIdx == 1 then
-        -- "New Game" → go to mode select
+    local action = MENU_MAIN_ITEMS[menu.menuIdx].action
+    if action == "modeMenu" then
         menu.state = "modeMenu"
         menu.menuIdx = 1
-    else
-        -- "Quit"
+    elseif action == "help" then
+        menu.state = "help"
+    elseif action == "quit" then
         return "quit"
     end
     return nil
 end
 
 local function handleModeMenuEnter(menu)
-    local modes = {"pvp", "ai_easy", "ai_medium", "ai_hard"}
-    menu.gameMode = modes[menu.menuIdx]
+    menu.gameMode = MENU_MODE_ITEMS[menu.menuIdx].mode
     menu.state = "settings"
     menu.settingsIdx = 1
     return nil
 end
 
 local function handleSettingsEnter(menu)
-    local numSettings = 3
-    if menu.settingsIdx == numSettings + 1 then
-        -- "Start Game"
+    local nSettings = #MENU_SETTINGS_ITEMS
+    local nButtons = #MENU_SETTINGS_BUTTONS
+    if menu.settingsIdx == nSettings + 1 then
         menu.state = "playing"
         return "start"
-    elseif menu.settingsIdx == numSettings + 2 then
-        -- "Back" → go back to mode select
+    elseif menu.settingsIdx == nSettings + 2 then
         menu.state = "modeMenu"
         menu.menuIdx = 1
         menu.settingsIdx = 1
@@ -2261,64 +2591,41 @@ local function handleSettingsEnter(menu)
 end
 
 local function handleSettingsArrow(menu, key)
-    local numSettings = 3
-    local numItems = numSettings + 2  -- settings + start + back
+    local nSettings = #MENU_SETTINGS_ITEMS
+    local nItems = nSettings + #MENU_SETTINGS_BUTTONS
 
     if key == "up" then
         menu.settingsIdx = menu.settingsIdx - 1
-        if menu.settingsIdx < 1 then menu.settingsIdx = numItems end
+        if menu.settingsIdx < 1 then menu.settingsIdx = nItems end
     elseif key == "down" then
         menu.settingsIdx = menu.settingsIdx + 1
-        if menu.settingsIdx > numItems then menu.settingsIdx = 1 end
-    elseif key == "left" or key == "right" then
-        if menu.settingsIdx == 1 then
-            -- soldiers
-            local vals = {1, 2, 3}
-            local cur = menu.soldiersPerPlayer
-            local idx = 1
-            for i, v in ipairs(vals) do if v == cur then idx = i; break end end
-            if key == "left" then idx = idx - 1 else idx = idx + 1 end
-            if idx < 1 then idx = #vals elseif idx > #vals then idx = 1 end
-            menu.soldiersPerPlayer = vals[idx]
-        elseif menu.settingsIdx == 2 then
-            -- obstacles
-            local vals = {"none", "easy", "medium", "hard"}
-            local cur = menu.obstacleDifficulty
-            local idx = 1
-            for i, v in ipairs(vals) do if v == cur then idx = i; break end end
-            if key == "left" then idx = idx - 1 else idx = idx + 1 end
-            if idx < 1 then idx = #vals elseif idx > #vals then idx = 1 end
-            menu.obstacleDifficulty = vals[idx]
-        elseif menu.settingsIdx == 3 then
-            -- time
-            local vals = {30, 60, 0}
-            local cur = menu.turnTimeSetting
-            local idx = 1
-            for i, v in ipairs(vals) do if v == cur then idx = i; break end end
-            if key == "left" then idx = idx - 1 else idx = idx + 1 end
-            if idx < 1 then idx = #vals elseif idx > #vals then idx = 1 end
-            menu.turnTimeSetting = vals[idx]
-        end
+        if menu.settingsIdx > nItems then menu.settingsIdx = 1 end
+    elseif (key == "left" or key == "right") and menu.settingsIdx <= nSettings then
+        local s = MENU_SETTINGS_ITEMS[menu.settingsIdx]
+        local dir = (key == "left") and -1 or 1
+        menu[s.key] = cycleValue(menu[s.key], s.values, dir)
     end
     return nil
 end
 
 local function handleMenuArrow(menu, key)
     if menu.state == "mainMenu" then
+        local n = #MENU_MAIN_ITEMS
         if key == "up" then
             menu.menuIdx = menu.menuIdx - 1
-            if menu.menuIdx < 1 then menu.menuIdx = 2 end
+            if menu.menuIdx < 1 then menu.menuIdx = n end
         elseif key == "down" then
             menu.menuIdx = menu.menuIdx + 1
-            if menu.menuIdx > 2 then menu.menuIdx = 1 end
+            if menu.menuIdx > n then menu.menuIdx = 1 end
         end
     elseif menu.state == "modeMenu" then
+        local n = #MENU_MODE_ITEMS
         if key == "up" then
             menu.menuIdx = menu.menuIdx - 1
-            if menu.menuIdx < 1 then menu.menuIdx = 4 end
+            if menu.menuIdx < 1 then menu.menuIdx = n end
         elseif key == "down" then
             menu.menuIdx = menu.menuIdx + 1
-            if menu.menuIdx > 4 then menu.menuIdx = 1 end
+            if menu.menuIdx > n then menu.menuIdx = 1 end
         end
     elseif menu.state == "settings" then
         handleSettingsArrow(menu, key)
@@ -2370,7 +2677,9 @@ end
 function on.paint(gc)
     if not menu then return end
 
-    if menu.state == "playing" and game then
+    if menu.state == "help" then
+        drawHelpPage(gc)
+    elseif menu.state == "playing" and game then
         drawGame(gc, game)
     elseif menu.state == "settings" then
         drawSettingsMenu(gc, menu)
@@ -2395,28 +2704,47 @@ function on.charIn(ch)
         -- no char input in settings
     elseif menu.state == "mainMenu" then
         -- no char input in main menu
+    elseif menu.state == "help" then
+        -- any key returns to main menu or game
+        if menu.savedGame then
+            game = menu.savedGame
+            menu.savedGame = nil
+            menu.state = "playing"
+        else
+            menu.state = "mainMenu"
+        end
     end
 end
 
 function on.backspaceKey()
-    if menu.state == "playing" and game then
+    if menu.state == "help" then
+        if menu.savedGame then
+            game = menu.savedGame
+            menu.savedGame = nil
+            menu.state = "playing"
+        else
+            menu.state = "mainMenu"
+        end
+    elseif menu.state == "playing" and game then
         handleGameBackspace(game)
     end
 end
 
 function on.enterKey()
-    if menu.state == "playing" and game then
+    if menu.state == "help" then
+        if menu.savedGame then
+            game = menu.savedGame
+            menu.savedGame = nil
+            menu.state = "playing"
+        else
+            menu.state = "mainMenu"
+        end
+    elseif menu.state == "playing" and game then
         handleGameEnter(game)
     else
         local result = handleMenuEnter(menu)
         if result == "start" then
-            local settings = {
-                mode = menu.gameMode or "pvp",
-                soldiersPerPlayer = menu.soldiersPerPlayer,
-                obstacleDifficulty = menu.obstacleDifficulty,
-                turnTimeSetting = menu.turnTimeSetting,
-            }
-            game = Game.create(settings)
+            game = Game.create(buildSettingsFromMenu(menu))
         elseif result == "quit" then
             -- return to calculator
             timer.stop()
@@ -2426,7 +2754,15 @@ function on.enterKey()
 end
 
 function on.escapeKey()
-    if menu.state == "playing" and game then
+    if menu.state == "help" then
+        if menu.savedGame then
+            game = menu.savedGame
+            menu.savedGame = nil
+            menu.state = "playing"
+        else
+            menu.state = "mainMenu"
+        end
+    elseif menu.state == "playing" and game then
         handleGameEscape(game)
     else
         local result = handleMenuEscape(menu)
@@ -2438,13 +2774,29 @@ function on.escapeKey()
 end
 
 function on.tabKey()
-    if menu.state == "playing" and game then
+    if menu.state == "help" then
+        if menu.savedGame then
+            game = menu.savedGame
+            menu.savedGame = nil
+            menu.state = "playing"
+        else
+            menu.state = "mainMenu"
+        end
+    elseif menu.state == "playing" and game then
         handleGameTab(game)
     end
 end
 
 function on.arrowKey(key)
-    if menu.state == "playing" and game then
+    if menu.state == "help" then
+        if menu.savedGame then
+            game = menu.savedGame
+            menu.savedGame = nil
+            menu.state = "playing"
+        else
+            menu.state = "mainMenu"
+        end
+    elseif menu.state == "playing" and game then
         handleGameArrow(game, key)
     else
         handleMenuArrow(menu, key)
@@ -2452,7 +2804,15 @@ function on.arrowKey(key)
 end
 
 function on.deleteKey()
-    if menu.state == "playing" and game then
+    if menu.state == "help" then
+        if menu.savedGame then
+            game = menu.savedGame
+            menu.savedGame = nil
+            menu.state = "playing"
+        else
+            menu.state = "mainMenu"
+        end
+    elseif menu.state == "playing" and game then
         handleGameDelete(game)
     end
 end

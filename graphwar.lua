@@ -408,8 +408,6 @@ local function dist(x1, y1, x2, y2)
     return math.sqrt(dx*dx + dy*dy)
 end
 
-
-
 -- ============================================================
 --  4.  MATH  PARSER
 --      tokenizer → implicit-mult → unary-mark → shunting-yard → RPN eval
@@ -1857,7 +1855,7 @@ local function drawDetailsPanel(gc, g)
         local bx = px + pw - btnW - 8
         UI.setFont(gc, UI.F.TINY_B)
         setColor(gc, C.MENU_BORDER)
-        gc:fillRect(bx, py + 20, btnW, 14)
+        gc:drawRect(bx, py + 20, btnW, 14)
         setColor(gc, C.BG)
         local tw = gc:getStringWidth("Pg Up")
         gc:drawString("Pg Up", bx + (btnW - tw) / 2, py + 21, "top")
@@ -1867,7 +1865,7 @@ local function drawDetailsPanel(gc, g)
         local bx = px + pw - btnW - 8
         UI.setFont(gc, UI.F.TINY_B)
         setColor(gc, C.MENU_BORDER)
-        gc:fillRect(bx, py + ph - 34, btnW, 14)
+        gc:drawRect(bx, py + ph - 34, btnW, 14)
         setColor(gc, C.BG)
         local tw = gc:getStringWidth("Pg Dn")
         gc:drawString("Pg Dn", bx + (btnW - tw) / 2, py + ph - 33, "top")
@@ -2666,7 +2664,7 @@ local function handleMenuCharIn(menu, ch)
 end
 
 -- ============================================================
---  17.  EVENT  HANDLERS  (TI-NSPIRE  API)
+--  18.  EVENT  HANDLERS  (TI-NSPIRE  API)
 -- ============================================================
 
 function on.construction()

@@ -54,4 +54,4 @@ DESIGN.md       — Design documentation and game flow
 
 ## License
 
-MIT
+MIT — see [LICENSE](./LICENSE).
